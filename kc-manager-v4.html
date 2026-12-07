@@ -369,6 +369,25 @@ const CM = {
 };
 function ga(cert){ return CM[cert] || (/R-R-TB8-Q/i.test(cert)?'나이스인증원':'튜풀테크놀러지'); }
 function dl(ts){ return 5-Math.floor((Date.now()-ts)/86400000); }
+// ── 마감일(D-DAY) 수동 지정 ──
+// q.due = 'YYYY-MM-DD' (이 날까지 처리), q.dueNote = 사유. 없으면 기본(추가일+5일) 계산.
+function ymd(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function dayDiff(dateStr){ const [y,m,d]=dateStr.split('-').map(Number); const t=new Date(); t.setHours(0,0,0,0); return Math.round((new Date(y,m-1,d)-t)/86400000); }
+// 반환값 <=0 이면 기간 초과 (기존 dl()과 같은 기준)
+function dq(q){ return q.due ? dayDiff(q.due)+1 : dl(q.at); }
+function dqTxt(q){
+  const d = dq(q);
+  if(d<=0) return '기간 초과!';
+  if(q.due) return d===1 ? '📌 D-DAY' : `📌 D-${d-1}`;
+  return d===1 ? 'D-1' : `D-${d}`;
+}
+function defaultDue(q){
+  const t=new Date(q.at); t.setDate(t.getDate()+4);
+  if(dayDiff(ymd(t))<0){ const n=new Date(); n.setDate(n.getDate()+7); return ymd(n); } // 이미 지났으면 오늘+7일
+  return ymd(t);
+}
+let dueC = new Set();
+function esc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,5); }
 
 // ── STATE ──
@@ -420,6 +439,26 @@ function saveEdit(qid){
   if(!nm.length){ toast('모델명을 입력해주세요'); return; }
   item.models = nm; editC.delete(qid);
   save(); render(); toast('수정 저장됨');
+}
+function toggleDue(qid){ dueC.has(qid)?dueC.delete(qid):dueC.add(qid); openC.add(qid); rQueue(); }
+function setDueQuick(qid, days){
+  const t=new Date(); t.setDate(t.getDate()+days);
+  const el=document.getElementById('due_'+qid); if(el) el.value=ymd(t);
+}
+function saveDue(qid){
+  const item = S.q.find(q=>q.id===qid); if(!item) return;
+  const v = document.getElementById('due_'+qid)?.value;
+  if(!v){ toast('마감일을 선택해주세요'); return; }
+  if(dayDiff(v)<0){ toast('오늘 이후 날짜를 선택해주세요'); return; }
+  item.due = v;
+  item.dueNote = (document.getElementById('dueNote_'+qid)?.value||'').trim();
+  dueC.delete(qid);
+  save(); render(); toast(`D-DAY 변경: ${v}`);
+}
+function resetDue(qid){
+  const item = S.q.find(q=>q.id===qid); if(!item) return;
+  delete item.due; delete item.dueNote; dueC.delete(qid);
+  save(); render(); toast('기본 D-DAY(추가일+5일)로 복원');
 }
 function markSent(qid){
   const item = S.q.find(q=>q.id===qid); if(!item) return;
@@ -491,19 +530,19 @@ function render(){ rStats(); rAlert(); rQueue(); rHist(); }
 
 function rStats(){
   const total = S.q.reduce((a,q)=>a+q.models.length, 0);
-  const soon  = S.q.filter(q=>{const d=dl(q.at);return d<=2&&d>0}).reduce((a,q)=>a+q.models.length,0);
-  const due   = S.q.filter(q=>dl(q.at)<=0).reduce((a,q)=>a+q.models.length,0);
+  const soon  = S.q.filter(q=>{const d=dq(q);return d<=2&&d>0}).reduce((a,q)=>a+q.models.length,0);
+  const due   = S.q.filter(q=>dq(q)<=0).reduce((a,q)=>a+q.models.length,0);
   document.getElementById('stTotal').textContent = total;
   document.getElementById('stSoon').textContent  = soon;
   document.getElementById('stDue').textContent   = due;
   document.getElementById('stSent').textContent  = S.h.length;
-  const dueN = S.q.filter(q=>dl(q.at)<=0).length;
+  const dueN = S.q.filter(q=>dq(q)<=0).length;
   const db = document.getElementById('dueBadge');
   dueN ? (db.textContent=dueN, db.style.display='inline-flex') : (db.style.display='none');
 }
 
 function rAlert(){
-  const due = S.q.filter(q=>dl(q.at)<=0);
+  const due = S.q.filter(q=>dq(q)<=0);
   const bar = document.getElementById('alertBar');
   if(due.length){
     bar.classList.add('on');
@@ -524,20 +563,42 @@ function rQueue(){
   wrap.innerHTML = allA.map(agency=>{
     const items = S.q.filter(q=>ga(q.cert)===agency);
     const info  = AG[agency]||{color:'#9196a8'};
-    const hasDue  = items.some(q=>dl(q.at)<=0);
-    const hasSoon = items.some(q=>{ const d=dl(q.at); return d<=2&&d>0; });
+    const hasDue  = items.some(q=>dq(q)<=0);
+    const hasSoon = items.some(q=>{ const d=dq(q); return d<=2&&d>0; });
     const totalM  = items.reduce((a,q)=>a+q.models.length,0);
     const pillCls = hasDue?'p-due':hasSoon?'p-has':'p-none';
     const pillTxt = totalM>0 ? `${totalM}개 대기` : '없음';
     const isOpen  = openA.has(agency);
 
     const rows = items.map(item=>{
-      const d = dl(item.at);
+      const d = dq(item);
       const dpCls = d<=0?'dp-due':d<=2?'dp-warn':'dp-ok';
-      const dpTxt = d<=0?'기간 초과!':d===1?'D-1':`D-${d}`;
+      const dpTxt = dqTxt(item);
       const isOC  = openC.has(item.id);
       const isEC  = editC.has(item.id);
+      const isDC  = dueC.has(item.id);
       const added = new Date(item.at).toLocaleDateString('ko-KR',{month:'short',day:'numeric'});
+      const dueMeta = item.due
+        ? `<span>· ⏰ ${item.due.slice(5).replace('-','/')} 까지 (D-DAY 변경됨)</span>${item.dueNote?`<span style="color:var(--yellow)">· 📝 ${esc(item.dueNote)}</span>`:''}`
+        : '';
+      const dueBox = isDC ? `
+        <div class="edit-box on">
+          <div class="field-label" style="margin-top:0">마감일 (이 날까지 처리)</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <input type="date" class="finput" id="due_${item.id}" value="${item.due||defaultDue(item)}" min="${ymd(new Date())}" style="width:auto">
+            <button class="btn btn-xs" onclick="setDueQuick('${item.id}',0)">오늘</button>
+            <button class="btn btn-xs" onclick="setDueQuick('${item.id}',3)">+3일</button>
+            <button class="btn btn-xs" onclick="setDueQuick('${item.id}',7)">+7일</button>
+            <button class="btn btn-xs" onclick="setDueQuick('${item.id}',14)">+14일</button>
+          </div>
+          <div class="field-label">사유 (선택)</div>
+          <input type="text" class="finput" id="dueNote_${item.id}" value="${esc(item.dueNote||'')}" placeholder="예: 샘플 미입고로 보류">
+          <div class="edit-acts" style="margin-top:10px">
+            <button class="btn btn-blue btn-xs" onclick="saveDue('${item.id}')">✓ 저장</button>
+            ${item.due?`<button class="btn btn-xs" onclick="resetDue('${item.id}')">↺ 기본값 복원</button>`:''}
+            <button class="btn btn-xs" onclick="toggleDue('${item.id}')">취소</button>
+          </div>
+        </div>` : '';
       const tags  = item.models.map(m=>
         `<span class="mtag">${m}<button class="mdel" onclick="event.stopPropagation();delModel('${item.id}','${m}')" title="삭제">×</button></span>`
       ).join('');
@@ -564,12 +625,14 @@ function rQueue(){
           </div>
           <div class="cert-detail ${isOC?'open':''}">
             <div class="detail-meta">
-              <span>📅 ${added} 추가</span>
+              <span>📅 ${added} 추가</span>${dueMeta}
             </div>
+            ${dueBox}
             ${editBox}
             ${!isEC ? `<div class="model-wrap">${tags}</div>` : ''}
             <div class="detail-acts">
               <button class="btn btn-xs" onclick="toggleEdit('${item.id}')">${isEC?'✕ 편집 닫기':'✏️ 모델 편집'}</button>
+              <button class="btn ${d<=0?'btn-red':''} btn-xs" onclick="toggleDue('${item.id}')">${isDC?'✕ 닫기':'📆 D-DAY 수정'}</button>
               <button class="btn btn-green btn-xs" onclick="markSent('${item.id}')">✓ 신청 완료</button>
               <button class="btn btn-red btn-xs" onclick="delItem('${item.id}')">🗑 삭제</button>
             </div>
